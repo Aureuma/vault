@@ -335,9 +335,9 @@ dependencies = [
 
 [[package]]
 name = "ecies"
-version = "0.2.15"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14646b568fd69517b2045493cda707d24dfef628e777188fdc097ad8aa9d05d5"
+checksum = "ef624bdea8e1b1212f511ca746142eaac6da462abb289105eaca481f59bb8108"
 dependencies = [
  "aes-gcm",
  "getrandom 0.2.17",
