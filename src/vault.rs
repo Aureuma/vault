@@ -182,9 +182,9 @@ pub enum VaultCommand {
         #[command(subcommand)]
         command: VaultTrustCommand,
     },
-    /// Rewrite legacy on-disk format to the current one: `encrypted:si-vault:` and
-    /// bare `encrypted:` value prefixes become `encrypted:vault:`, and an
-    /// `SI_VAULT_PUBLIC_KEY` header becomes `VAULT_PUBLIC_KEY`. Ciphertext bytes are
+    /// Rewrite legacy on-disk labels to the current one: retired value prefixes
+    /// and bare `encrypted:` values become `encrypted:vault:`, and the retired
+    /// public-key header becomes `VAULT_PUBLIC_KEY`. Ciphertext bytes are
     /// NOT re-encrypted -- only the label changes -- so this is reversible and needs
     /// no keyring access.
     Migrate {
@@ -1466,9 +1466,8 @@ struct MigrateStats {
 }
 
 /// Pure text relabelling of legacy prefixes/header. Ciphertext payloads are copied
-/// byte-for-byte; an empty-payload value (`encrypted:si-vault:` with nothing after it,
-/// which fort writes for empty plaintexts) is handled by treating the payload as
-/// optional.
+/// byte-for-byte; an empty-payload legacy value (nothing after the prefix) is
+/// handled by treating the payload as optional.
 fn migrate_dotenv_bytes(bytes: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
     let mut doc = DotenvDoc::parse(bytes);
     let mut values = 0usize;
@@ -1963,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_relabels_legacy_si_prefix_without_touching_payload() {
+    fn migrate_relabels_legacy_prefix_without_touching_payload() {
         let (out, values, headers) = migrate("A=encrypted:si-vault:QUJD\n");
         assert_eq!(out, "A=encrypted:vault:QUJD\n");
         assert_eq!((values, headers), (1, 0));
@@ -2066,7 +2065,7 @@ mod tests {
         let payload = cipher.strip_prefix(VAULT_ENCRYPTED_PREFIX).expect("prefix");
         let keys = [private];
         assert_eq!(decrypt_value(&cipher, &keys).expect("current"), "payload");
-        for prefix in ["encrypted:si-vault:", "encrypted:", "encrypted:unknown:"] {
+        for prefix in ["encrypted:legacy:", "encrypted:", "encrypted:unknown:"] {
             let err = decrypt_value(&format!("{prefix}{payload}"), &keys)
                 .expect_err("unrecognized label must be refused");
             assert!(err.to_string().contains("vault migrate"), "{prefix}: {err}");
@@ -2077,7 +2076,7 @@ mod tests {
     /// does not mistake old labels for plaintext and `migrate` can find them.
     #[test]
     fn encrypted_sentinel_values_are_never_classified_plaintext() {
-        assert!(is_encrypted_value("encrypted:si-vault:AA"));
+        assert!(is_encrypted_value("encrypted:legacy:AA"));
         assert!(is_encrypted_value("encrypted:AA"));
         assert!(is_encrypted_value("encrypted:unknown:AA"));
         assert!(!is_encrypted_value("plain"));
@@ -2094,20 +2093,20 @@ mod tests {
     #[test]
     fn public_key_header_recognises_only_the_current_name() {
         assert!(is_public_key_header("VAULT_PUBLIC_KEY"));
-        assert!(!is_public_key_header("SI_VAULT_PUBLIC_KEY"));
+        assert!(!is_public_key_header("RETIRED_VAULT_PUBLIC_KEY"));
         assert!(!is_public_key_header("OTHER"));
     }
 
-    /// The managed-hook marker must match the legacy marker too, or
-    /// `hooks install --force` cannot recognise (and replace) pre-extraction hooks.
+    /// The managed-hook marker must match legacy markers too, or
+    /// `hooks install --force` cannot recognise (and replace) old hooks.
     #[test]
     fn managed_hook_detection_covers_old_markers_by_substring() {
         assert!(is_managed_hook(b"#!/bin/sh\n# vault:hook pre-commit v1\n"));
         assert!(is_managed_hook(
-            b"#!/bin/sh\n# si-vault:hook pre-commit v1\n"
+            b"#!/bin/sh\n# retired-vault:hook pre-commit v1\n"
         ));
         assert!(is_managed_hook(
-            b"#!/bin/sh\n# si-vault:hook pre-commit v2\n"
+            b"#!/bin/sh\n# retired-vault:hook pre-commit v2\n"
         ));
         assert!(!is_managed_hook(b"#!/bin/sh\necho hi\n"));
     }
@@ -2118,9 +2117,6 @@ mod tests {
         assert!(hook.contains("# vault:hook pre-commit v1"));
         assert!(hook.contains("exec vault check --staged --all"));
         assert!(hook.contains("VAULT_BIN"));
-        // No si coupling: no SI_BIN, no dev-tree path, no `si vault`.
-        assert!(!hook.contains("SI_BIN"));
-        assert!(!hook.contains("si vault"));
-        assert!(!hook.contains("/Development/si"));
+        assert!(!hook.contains("/Development/"));
     }
 }

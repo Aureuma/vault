@@ -1,9 +1,5 @@
-//! Local replacements for the three couplings this code had to the `si` crates
-//! before extraction. Each is a faithful reimplementation, not a behaviour change:
-//!
-//! - `git_repo_root_from` was `si_config::runtime::git_repo_root_from`
-//! - `OutputFormat` and `show_vault_trust_lookup` were `si-cli`'s (main.rs)
-//! - `default_home_dir` was `si-cli`'s private helper
+//! Small local helpers shared by the vault commands: repo-root discovery,
+//! output formatting, and home-directory resolution.
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -37,7 +33,7 @@ pub fn default_home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// Absolutize without touching the filesystem (mirrors si-config's path_absolutize).
+/// Absolutize without touching the filesystem.
 fn path_absolutize(path: &Path) -> PathBuf {
     let mut base = if path.is_absolute() {
         PathBuf::new()
