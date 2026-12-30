@@ -12,8 +12,8 @@
 ## Format Invariants
 - Current value label: `encrypted:vault:`. Anything else starting with
   `encrypted:` is refused on decrypt, never read as plaintext.
-- `migrate` is the only code that understands retired labels, and only to
-  relabel them in place (no re-encryption).
+- `migrate` only relabels bare `encrypted:` values in place (no re-encryption);
+  any other label is left untouched.
 - Keyring is file-backed JSON (`~/.vault/keyring.json`, `0600`), one canonical
   keypair across all `repo/env` scopes.
 

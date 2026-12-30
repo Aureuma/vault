@@ -182,11 +182,9 @@ pub enum VaultCommand {
         #[command(subcommand)]
         command: VaultTrustCommand,
     },
-    /// Rewrite legacy on-disk labels to the current one: retired value prefixes
-    /// and bare `encrypted:` values become `encrypted:vault:`, and the retired
-    /// public-key header becomes `VAULT_PUBLIC_KEY`. Ciphertext bytes are
-    /// NOT re-encrypted -- only the label changes -- so this is reversible and needs
-    /// no keyring access.
+    /// Rewrite bare `encrypted:` values to `encrypted:vault:`. Values carrying any
+    /// other label are left untouched. Ciphertext bytes are NOT re-encrypted --
+    /// only the label changes -- so this is reversible and needs no keyring access.
     Migrate {
         #[arg(long = "env-file", alias = "file")]
         env_file: Option<PathBuf>,
@@ -1462,57 +1460,41 @@ impl DotenvDoc {
 struct MigrateStats {
     files_changed: usize,
     values_relabelled: usize,
-    headers_renamed: usize,
 }
 
-/// Pure text relabelling of legacy prefixes/header. Ciphertext payloads are copied
-/// byte-for-byte; an empty-payload legacy value (nothing after the prefix) is
-/// handled by treating the payload as optional.
-fn migrate_dotenv_bytes(bytes: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
+/// Pure text relabelling of the bare prefix. Ciphertext payloads are copied
+/// byte-for-byte; the payload may be empty (an encrypted empty plaintext).
+fn migrate_dotenv_bytes(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
     let mut doc = DotenvDoc::parse(bytes);
     let mut values = 0usize;
-    let mut headers = 0usize;
     for line in doc.lines.iter_mut() {
         let Some((key, value)) = parse_assignment(&line.text) else {
             continue;
         };
-        let trimmed = value.trim();
-        let mut new_key = key.clone();
-        let mut new_value: Option<String> = None;
-
-        if key.trim() == "SI_VAULT_PUBLIC_KEY" {
-            new_key = VAULT_PUBLIC_KEY_HEADER.to_owned();
-            headers += 1;
+        let Some(payload) = value.trim().strip_prefix(ENCRYPTED_SENTINEL) else {
+            continue;
+        };
+        // Base64 never contains ':', so a ':' means the value already carries a
+        // label (current or unrecognized) and must not be prefixed again.
+        if payload.contains(':') {
+            continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("encrypted:si-vault:") {
-            new_value = Some(format!("{VAULT_ENCRYPTED_PREFIX}{rest}"));
-        } else if !trimmed.starts_with(VAULT_ENCRYPTED_PREFIX)
-            && let Some(rest) = trimmed.strip_prefix(ENCRYPTED_SENTINEL)
-        {
-            new_value = Some(format!("{VAULT_ENCRYPTED_PREFIX}{rest}"));
-        }
-        if new_value.is_some() {
-            values += 1;
-        }
-        if new_key != key || new_value.is_some() {
-            let value_out = new_value.unwrap_or_else(|| value.clone());
-            line.text = format!("{new_key}={value_out}");
-        }
+        line.text = format!("{key}={VAULT_ENCRYPTED_PREFIX}{payload}");
+        values += 1;
     }
-    Ok((doc.bytes(), values, headers))
+    Ok((doc.bytes(), values))
 }
 
 fn migrate_one(path: &Path, dry_run: bool, stats: &mut MigrateStats) -> Result<()> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let (out, values, headers) = migrate_dotenv_bytes(&bytes)?;
-    if values == 0 && headers == 0 {
+    let (out, values) = migrate_dotenv_bytes(&bytes)?;
+    if values == 0 {
         return Ok(());
     }
     stats.files_changed += 1;
     stats.values_relabelled += values;
-    stats.headers_renamed += headers;
     println!(
-        "{}{}: {values} value(s), {headers} header(s)",
+        "{}{}: {values} value(s)",
         if dry_run {
             "would migrate "
         } else {
@@ -1544,11 +1526,10 @@ fn run_vault_migrate(
         (None, None) => bail!("pass --env-file <path> or --dir <path>"),
     }
     println!(
-        "{} files={} values={} headers={}",
+        "{} files={} values={}",
         if dry_run { "dry-run" } else { "done" },
         stats.files_changed,
-        stats.values_relabelled,
-        stats.headers_renamed
+        stats.values_relabelled
     );
     Ok(())
 }
@@ -1660,9 +1641,9 @@ fn decrypt_value(ciphertext: &str, private_key_hexes: &[String]) -> Result<Strin
         value.trim()
     } else if ciphertext.starts_with(ENCRYPTED_SENTINEL) {
         // Any other encrypted-ish label is refused, never read and never treated
-        // as plaintext. `vault migrate` relabels known old formats in place.
+        // as plaintext. `vault migrate` relabels bare-prefix values in place.
         bail!(
-            "[vault] value uses an unrecognized ciphertext label; run: vault migrate --env-file <path>"
+            "[vault] value uses an unrecognized ciphertext label; only bare-prefix values can be converted with: vault migrate --env-file <path>"
         );
     } else {
         return Ok(ciphertext.to_owned());
@@ -1956,54 +1937,48 @@ fn normalize_trailing_args(mut args: Vec<String>) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn migrate(input: &str) -> (String, usize, usize) {
-        let (out, values, headers) = migrate_dotenv_bytes(input.as_bytes()).expect("migrate");
-        (String::from_utf8(out).expect("utf8"), values, headers)
-    }
-
-    #[test]
-    fn migrate_relabels_legacy_prefix_without_touching_payload() {
-        let (out, values, headers) = migrate("A=encrypted:si-vault:QUJD\n");
-        assert_eq!(out, "A=encrypted:vault:QUJD\n");
-        assert_eq!((values, headers), (1, 0));
+    fn migrate(input: &str) -> (String, usize) {
+        let (out, values) = migrate_dotenv_bytes(input.as_bytes()).expect("migrate");
+        (String::from_utf8(out).expect("utf8"), values)
     }
 
     #[test]
     fn migrate_relabels_bare_legacy_prefix() {
-        let (out, values, headers) = migrate("A=encrypted:QUJD\n");
+        let (out, values) = migrate("A=encrypted:QUJD\n");
         assert_eq!(out, "A=encrypted:vault:QUJD\n");
-        assert_eq!((values, headers), (1, 0));
+        assert_eq!(values, 1);
     }
 
     /// fort writes an empty plaintext as the bare prefix with no payload; a naive
     /// `prefix[A-Za-z0-9+/=]+` rewrite would skip it and leave a mixed-format file.
     #[test]
     fn migrate_handles_empty_payload_ciphertext() {
-        let (out, values, _) = migrate("A=encrypted:si-vault:\n");
+        let (out, values) = migrate("A=encrypted:\n");
         assert_eq!(out, "A=encrypted:vault:\n");
         assert_eq!(values, 1);
     }
 
+    /// Prefixing an already-labelled value would corrupt its payload.
     #[test]
-    fn migrate_renames_public_key_header() {
-        let (out, values, headers) = migrate("SI_VAULT_PUBLIC_KEY=03ab\n");
-        assert_eq!(out, "VAULT_PUBLIC_KEY=03ab\n");
-        assert_eq!((values, headers), (0, 1));
+    fn migrate_leaves_unrecognized_labels_unchanged() {
+        let input = "A=encrypted:other:QUJD\nB=encrypted:other:\n";
+        let (out, values) = migrate(input);
+        assert_eq!(out, input);
+        assert_eq!(values, 0);
     }
 
     #[test]
     fn migrate_is_idempotent_on_current_format() {
         let current = "VAULT_PUBLIC_KEY=03ab\nA=encrypted:vault:QUJD\n";
-        let (out, values, headers) = migrate(current);
+        let (out, values) = migrate(current);
         assert_eq!(out, current);
-        assert_eq!((values, headers), (0, 0));
+        assert_eq!(values, 0);
     }
 
     #[test]
     fn migrate_preserves_comments_blank_lines_and_order() {
-        let input =
-            "SI_VAULT_PUBLIC_KEY=03ab\n\n# a comment\nB=encrypted:si-vault:QUJD\nPLAIN=keepme\n";
-        let (out, _, _) = migrate(input);
+        let input = "VAULT_PUBLIC_KEY=03ab\n\n# a comment\nB=encrypted:QUJD\nPLAIN=keepme\n";
+        let (out, _) = migrate(input);
         assert_eq!(
             out,
             "VAULT_PUBLIC_KEY=03ab\n\n# a comment\nB=encrypted:vault:QUJD\nPLAIN=keepme\n"
@@ -2012,9 +1987,9 @@ mod tests {
 
     #[test]
     fn migrate_leaves_plaintext_values_alone() {
-        let (out, values, headers) = migrate("A=hello\nB=encrypted-but-not-really\n");
+        let (out, values) = migrate("A=hello\nB=encrypted-but-not-really\n");
         assert_eq!(out, "A=hello\nB=encrypted-but-not-really\n");
-        assert_eq!((values, headers), (0, 0));
+        assert_eq!(values, 0);
     }
 
     #[test]
@@ -2073,7 +2048,7 @@ mod tests {
     }
 
     /// ...but the sentinel is still RECOGNISED as ciphertext-shaped, so `check`
-    /// does not mistake old labels for plaintext and `migrate` can find them.
+    /// does not mistake other labels for plaintext.
     #[test]
     fn encrypted_sentinel_values_are_never_classified_plaintext() {
         assert!(is_encrypted_value("encrypted:legacy:AA"));

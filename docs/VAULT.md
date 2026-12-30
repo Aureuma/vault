@@ -12,8 +12,9 @@ dependency.
 - File header: `VAULT_PUBLIC_KEY=<compressed pubkey hex>` — inserted on encrypt,
   lets anyone **add** secrets without being able to read existing ones.
 - Anything else starting with `encrypted:` is **refused** on decrypt — never
-  read, never treated as plaintext. `vault migrate` is the only code that
-  understands retired labels and relabels them in place (no re-encryption).
+  read, never treated as plaintext. `vault migrate` relabels bare
+  `encrypted:<base64>` values in place (no re-encryption) and leaves every other
+  label untouched.
 
 ## Keyring
 
@@ -35,7 +36,7 @@ is enforced across scopes. This is a plain JSON state file, not the OS keychain.
 | `run` | decrypt into a child process env: `vault run -- <cmd>` |
 | `restore` | restore the pre-decrypt backup (`.vault-restore/`) |
 | `trust lookup` | trust-store fingerprint lookup |
-| `migrate` | relabel retired formats to the current one |
+| `migrate` | relabel bare `encrypted:` values to the current label |
 
 Shared target args: `--env-file/--file`, `--repo`, `--env`, `--scope`; `dev`/`prod`
 inferred from `.env.dev`/`.env.prod` filenames.
